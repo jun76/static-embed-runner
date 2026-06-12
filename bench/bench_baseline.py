@@ -15,6 +15,7 @@ MODEL = os.environ.get("BASELINE_MODEL",
                        os.path.join(os.path.dirname(__file__), "..", "model"))
 TAG = os.environ.get("BENCH_TAG", "")
 OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "results")
+os.makedirs(OUT_DIR, exist_ok=True)
 
 t0 = time.perf_counter()
 from sentence_transformers import SentenceTransformer  # noqa: E402

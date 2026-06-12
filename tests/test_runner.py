@@ -10,10 +10,21 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from static_embed_runner import StaticEmbedRunner, similarity
 
-MODEL_DIR = os.path.join(os.path.dirname(__file__), "..", "model")
+MODEL_DIR = os.environ.get(
+    "RUNNER_MODEL",
+    os.path.join(os.path.dirname(__file__), "..", "model"),
+)
+
+
+def _has_model(model_dir):
+    if not os.path.isabs(model_dir) and "/" in model_dir and not os.path.exists(model_dir):
+        return True
+    return os.path.exists(os.path.join(model_dir, "tokenizer.json"))
+
+
 needs_model = pytest.mark.skipif(
-    not os.path.exists(os.path.join(MODEL_DIR, "tokenizer.json")),
-    reason="model files not downloaded",
+    not _has_model(MODEL_DIR),
+    reason="model files not downloaded; set RUNNER_MODEL=org/repo or create ./model",
 )
 
 
@@ -21,12 +32,12 @@ needs_model = pytest.mark.skipif(
 def test_encode_shapes_and_norms():
     r = StaticEmbedRunner.load(MODEL_DIR)
     e = r.encode(["こんにちは", "Hello", ""])
-    assert e.shape == (3, 512)
+    assert e.shape == (3, r.dim)
     assert e.dtype == np.float32
     np.testing.assert_allclose(np.linalg.norm(e[:2], axis=1), 1.0, rtol=1e-5)
 
     single = r.encode("こんにちは")
-    assert single.shape == (512,)
+    assert single.shape == (r.dim,)
     np.testing.assert_allclose(single, e[0], atol=1e-6)
 
 

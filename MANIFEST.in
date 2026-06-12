@@ -1,1 +1,3 @@
 include README.ja.md
+recursive-include bench *.py
+recursive-include tests *.py

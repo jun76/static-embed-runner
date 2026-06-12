@@ -15,6 +15,8 @@ torch / transformers / sentence-transformers を使わず、依存合計 ~50 MB�
 Hugging Face Hub の repo id 指定でロードできます。日英混合 224 文 + エッジケースで、
 各モデルの参照実装と突き合わせて検証済み:
 
+この検証とベンチマーク手順は Windows 11 と WSL Ubuntu 24.04.3 LTS の両方で実行確認済みです。
+
 | モデル                                                                                                                                                                      | 形式            | 検証内容                                                       |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------- |
 | [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1)(英語検索用、公式)                               | StaticEmbedding | トークン ID 224/224 一致、埋め込み最大誤差 5.2e-8(vs sentence-transformers) |
@@ -103,6 +105,36 @@ runner の出力はベースラインと**トークン ID 完全一致(224/224)*
 組み込みサブセット範囲外の `tokenizer.json` 構成を使う場合。
 
 高速化はすべてアルゴリズムと BLAS によるもので、特定 OS 向けの最適化は使っていません。
+
+### ローカルでのベンチ実行
+
+モデル重みはこのリポジトリに含めていません。実モデルを使う smoke test は既定で
+`./model` を見に行き、存在しなければ skip されます。`./model` を手で準備しなくても、
+`RUNNER_MODEL` に Hugging Face の repo id またはローカルモデルディレクトリを渡せば実行できます:
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -e . pytest
+RUNNER_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv/bin/python -m pytest -q
+RUNNER_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv/bin/python bench/bench_runner.py
+```
+
+`bench_runner.py` は runner に必要なファイルだけをダウンロードし、再現用の成果物を
+`results/` 以下に出力します。結果名には検出したモデル形式、実際のテーブル保持方式、
+トークナイザ backend が入ります。例:
+`runner_format=static-embedding_table=f32_tok=lite`、
+`runner_format=sse-q4_table=q4_tok=lite`。
+
+sentence-transformers baseline は依存サイズ計測を混ぜないため、別環境で実行します:
+
+```bash
+python -m venv .venv-baseline
+.venv-baseline/bin/python -m pip install sentence-transformers
+BASELINE_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv-baseline/bin/python bench/bench_baseline.py
+```
 
 ## 実装の要点
 

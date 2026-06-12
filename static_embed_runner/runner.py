@@ -112,13 +112,17 @@ def _unk_id_from_tokenizer_json(path: str):
 
 class StaticEmbedRunner:
     def __init__(self, table, head, tokenizer, tokenizer_backend: str,
-                 ignore_ids: frozenset = frozenset()):
+                 ignore_ids: frozenset = frozenset(),
+                 model_format: str = "unknown",
+                 table_storage: str = "f32"):
         self.table = table
         self.head = head            # None or (alpha, beta, bias) f32 arrays
         self.tokenizer = tokenizer
         self.tokenizer_backend = tokenizer_backend
         self.dim = table.dim
         self.ignore_ids = ignore_ids
+        self.model_format = model_format
+        self.table_storage = table_storage
 
     # ------------------------------------------------------------------ load
     @classmethod
@@ -140,6 +144,8 @@ class StaticEmbedRunner:
         q4_path = os.path.join(model_dir, "embedding.q4_k_m.bin")
         head = None
         if os.path.exists(q4_path):
+            model_format = "sse-q4"
+            table_storage = "q4"
             rest = load_safetensors(os.path.join(model_dir, "model_rest.safetensors"))
             alpha = rest["dyt.alpha"].astype(np.float32)
             dim = alpha.shape[0]
@@ -147,6 +153,7 @@ class StaticEmbedRunner:
             tbl = _Q4Table(packed, scales)
             if table == "f32":
                 tbl = _DenseTable(tbl.dequantize())
+                table_storage = "f32"
             head = (alpha, rest["dyt.beta"].astype(np.float32),
                     rest["dyt.bias"].astype(np.float32))
         else:
@@ -161,6 +168,8 @@ class StaticEmbedRunner:
             weights = load_safetensors(st_path)
             key = "embedding.weight" if "embedding.weight" in weights else next(iter(weights))
             tbl = _DenseTable(weights[key])
+            model_format = "model2vec" if key == "embeddings" else "static-embedding"
+            table_storage = "f32"
 
         # Model2Vec stores its table under "embeddings" and its reference
         # implementation drops the unknown token before pooling — mirror that.
@@ -170,7 +179,7 @@ class StaticEmbedRunner:
             if unk is not None:
                 ignore_ids = frozenset({unk})
 
-        return cls(tbl, head, tokenizer, backend, ignore_ids)
+        return cls(tbl, head, tokenizer, backend, ignore_ids, model_format, table_storage)
 
     # ---------------------------------------------------------------- encode
     def encode(self, texts, *, normalize: bool = True,

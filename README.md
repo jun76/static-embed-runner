@@ -16,6 +16,9 @@ Loads static-embedding models in `tokenizer.json` + safetensors form, from a loc
 directory or a Hugging Face Hub repo id. Verified end-to-end on a 224-sentence ja/en
 corpus plus edge cases, against each model's reference implementation:
 
+The same verification and benchmark flow has been run successfully on both Windows 11
+and WSL Ubuntu 24.04.3 LTS.
+
 | Model                                                                                                                                                              | Format          | Verification                                                  |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- | -------------------------------------------------------------- |
 | [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1) (English retrieval, official)           | StaticEmbedding | token ids 224/224; max emb diff 5.2e-8 vs sentence-transformers |
@@ -110,6 +113,38 @@ corpora too; the `[rust]` backend (+44 MB) mainly pays off for bulk indexing of
 low-redundancy text and for `tokenizer.json` configs outside the built-in subset.
 
 All speedups come from algorithms and BLAS; no OS-specific optimizations are used.
+
+### Running the benchmark locally
+
+Model weights are not included in this repository. The real-model smoke tests look
+for `./model` by default and are skipped when it is missing. To run them without
+manually preparing `./model`, pass a Hugging Face repo id or a local model directory
+with `RUNNER_MODEL`:
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -e . pytest
+RUNNER_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv/bin/python -m pytest -q
+RUNNER_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv/bin/python bench/bench_runner.py
+```
+
+`bench_runner.py` downloads only the files this runner needs and writes reproducible
+artifacts under `results/`. Its result name includes the detected model format, actual
+table storage, and tokenizer backend, for example
+`runner_format=static-embedding_table=f32_tok=lite` or
+`runner_format=sse-q4_table=q4_tok=lite`.
+
+The sentence-transformers baseline uses a separate environment so its large dependency
+tree does not affect the runner dependency-size measurement:
+
+```bash
+python -m venv .venv-baseline
+.venv-baseline/bin/python -m pip install sentence-transformers
+BASELINE_MODEL=sentence-transformers/static-similarity-mrl-multilingual-v1 \
+  .venv-baseline/bin/python bench/bench_baseline.py
+```
 
 ## Implementation notes
 
