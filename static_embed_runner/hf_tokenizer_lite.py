@@ -80,24 +80,62 @@ def _build_normalizer(cfg):
         prefix = cfg["prepend"]
         return lambda s: (prefix + s) if s else s
     if t == "BertNormalizer":
-        lower = cfg.get("lowercase", True)
-        clean = cfg.get("clean_text", True)
-        cjk = cfg.get("handle_chinese_chars", True)
-        strip_acc = cfg.get("strip_accents", None)
-
-        def bert(s):
-            if clean:
-                s = _bert_clean(s)
-            if cjk:
-                s = _pad_cjk(s)
-            if lower:
-                s = s.lower()
-            if strip_acc or (strip_acc is None and lower):
-                s = _strip_accents(s)
-            return s
-
-        return bert
+        return _make_bert_normalizer(cfg)
     raise UnsupportedTokenizerError(f"normalizer type {t!r}")
+
+
+def _make_bert_normalizer(cfg):
+    """Per-character memoized BertNormalizer.
+
+    Every transform (clean_text, CJK padding, strip_accents, lowercase) acts
+    on one character at a time, so the whole pipeline reduces to a lazily
+    built char -> replacement-string table. This is what makes the pure-
+    Python path fast on CJK text, where every character goes through
+    unicodedata otherwise.
+    """
+    lower = cfg.get("lowercase", True)
+    clean = cfg.get("clean_text", True)
+    cjk = cfg.get("handle_chinese_chars", True)
+    strip_acc = cfg.get("strip_accents", None)
+    # Rust order: clean -> cjk -> strip_accents (defaults to lowercase) -> lower
+    do_strip = lower if strip_acc is None else strip_acc
+
+    cache: dict[str, str] = {}
+
+    def map_char(c: str) -> str:
+        cp = ord(c)
+        if clean:
+            if cp == 0 or cp == 0xFFFD:
+                return ""
+            if c in "\t\n\r":
+                return " "
+            if unicodedata.category(c) in ("Cc", "Cf"):
+                return ""
+            if c.isspace():
+                return " "
+        if cjk and _is_cjk(cp):
+            return f" {c} "
+        out = c
+        if do_strip:
+            out = "".join(ch for ch in unicodedata.normalize("NFD", out)
+                          if unicodedata.category(ch) != "Mn")
+        if lower:
+            out = out.lower()
+        return out
+
+    def bert(s):
+        get = cache.get
+        parts = []
+        append = parts.append
+        for c in s:
+            r = get(c)
+            if r is None:
+                r = cache[c] = map_char(c)
+            append(r)
+        return "".join(parts)
+
+    bert.is_char_local = True  # safe to apply per whitespace-separated token
+    return bert
 
 
 def _strip_accents(s):
@@ -105,27 +143,11 @@ def _strip_accents(s):
                    if unicodedata.category(c) != "Mn")
 
 
-def _bert_clean(s):
-    out = []
-    for c in s:
-        cp = ord(c)
-        if cp == 0 or cp == 0xFFFD or unicodedata.category(c) in ("Cc", "Cf"):
-            if c in ("\t", "\n", "\r"):
-                out.append(" ")
-            continue
-        out.append(" " if c.isspace() else c)
-    return "".join(out)
-
-
 def _is_cjk(cp):
     return (0x4E00 <= cp <= 0x9FFF or 0x3400 <= cp <= 0x4DBF
             or 0x20000 <= cp <= 0x2A6DF or 0x2A700 <= cp <= 0x2B73F
             or 0x2B740 <= cp <= 0x2B81F or 0x2B820 <= cp <= 0x2CEAF
             or 0xF900 <= cp <= 0xFAFF or 0x2F800 <= cp <= 0x2FA1F)
-
-
-def _pad_cjk(s):
-    return "".join(f" {c} " if _is_cjk(ord(c)) else c for c in s)
 
 
 # ---------------------------------------------------------------------------
@@ -175,12 +197,25 @@ def _build_pre_tokenizer(cfg):
     raise UnsupportedTokenizerError(f"pre_tokenizer type {t!r}")
 
 
+_ASCII_PUNCT = set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+_punct_cache: dict[str, bool] = {}
+
+
+def _is_bert_punct(c: str) -> bool:
+    # Rust BertPreTokenizer: ASCII punctuation OR Unicode category P*
+    p = _punct_cache.get(c)
+    if p is None:
+        p = _punct_cache[c] = (c in _ASCII_PUNCT
+                               or unicodedata.category(c).startswith("P"))
+    return p
+
+
 def _bert_pre_tokenize(s):
     out = []
     for tok in s.split():
         cur = []
         for c in tok:
-            if unicodedata.category(c).startswith("P"):
+            if _is_bert_punct(c):
                 if cur:
                     out.append("".join(cur))
                     cur = []
@@ -369,6 +404,13 @@ class LiteTokenizer:
         else:
             raise UnsupportedTokenizerError(f"model type {mtype!r}")
 
+        # Fast path: when the normalizer is per-char (so it commutes with
+        # whitespace splitting) and the pre-tokenizer splits on whitespace,
+        # whole raw words can be memoized straight from the input text.
+        self._word_fast = (getattr(self.normalize, "is_char_local", False)
+                           and self.pre_tokenize is _bert_pre_tokenize)
+        self._word_cache: dict[str, list[int]] = {}
+
         # Added-token extraction (plain strings, longest first).
         added = config.get("added_tokens") or []
         self.added_ids = {}
@@ -393,6 +435,27 @@ class LiteTokenizer:
             return cls(json.load(f))
 
     def _encode_segment(self, text: str) -> list[int]:
+        if self._word_fast:
+            ids: list[int] = []
+            cache = self._word_cache
+            ok = True
+            for raw in text.split():
+                got = cache.get(raw)
+                if got is None:
+                    if not raw.isprintable():
+                        # Cc/Cf chars merge words after cleaning; the raw
+                        # split would diverge, so use the generic path.
+                        ok = False
+                        break
+                    got = self._encode_words(raw)
+                    if len(raw) <= 64 and len(cache) < 1_000_000:
+                        cache[raw] = got
+                ids += got
+            if ok:
+                return ids
+        return self._encode_words(text)
+
+    def _encode_words(self, text: str) -> list[int]:
         text = self.normalize(text)
         if self.pre_tokenize is None:
             return self.model.encode(text)

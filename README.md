@@ -75,32 +75,35 @@ arrays plug directly into faiss / hnswlib / sqlite-vec and friends.
 
 ## Benchmarks
 
+Target model: [sentence-transformers/static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1)
+(official multilingual static embedding model, vocab 105,879 × 1024 dims).
 Baseline: the same model running on sentence-transformers + torch (CPU).
-Target model: a ja/en bilingual 4-bit quantized static embedding model
-(vocab 96,867 × 512 dims). Environment: Windows 11 / i7-14700 (20C/28T) / Python 3.13.
-Corpus: 224 mixed ja/en sentences (`bench/texts.py`). Output matches the baseline with
-**identical token ids** and a max embedding diff of 6e-8 (float rounding only).
+Environment: Windows 11 / i7-14700 (20C/28T) / Python 3.13.
+Corpus: 224 mixed ja/en sentences (`bench/texts.py`). The runner's output matches the
+baseline with **identical token ids (224/224)** and a max embedding diff of 4.5e-8
+(float32 rounding only).
 
-| Configuration                                    |   Deps size |   Single p50 | Batch ms/text |    Throughput |
-| ------------------------------------------------ | ----------: | -----------: | ------------: | ------------: |
-| Baseline: sentence-transformers + torch (CPU)    |    993.6 MB |     0.664 ms |        0.0355 |  28,160 txt/s |
-| **runner (numpy only, q4 table)**                | **52.5 MB** | **0.068 ms** |    **0.0206** |  48,476 txt/s |
-| **runner (numpy only, f32 table)**               | **52.5 MB** | **0.024 ms** |    **0.0154** |  65,099 txt/s |
-| runner + `tokenizers` (optional, f32)            |     96.4 MB |     0.034 ms |    **0.0127** |  78,909 txt/s |
+| Configuration                                 |   Deps size |   Single p50 | Batch ms/text |    Throughput |
+| --------------------------------------------- | ----------: | -----------: | ------------: | ------------: |
+| Baseline: sentence-transformers + torch (CPU) |    993.6 MB |     0.419 ms |        0.0246 |  40,587 txt/s |
+| **runner (numpy only)**                       | **52.5 MB** | **0.020 ms** |    **0.0159** |  62,848 txt/s |
+| runner + `tokenizers` (optional)              |     96.4 MB |     0.047 ms |        0.0216 |  46,301 txt/s |
 
 - Dependency size: **~1/19** (52.5 MB vs 993.6 MB)
-- Single-text latency: **~28× faster** (f32) / 9.8× (q4)
-- Batch throughput: **2.3×** (f32) / 1.7× (q4)
+- Single-text latency: **~21× faster**
+- Batch throughput: **1.5×**
+- Load time: 0.28 s vs 7.0 s import+load for the baseline (with warm HF cache)
 
-The `[rust]` backend adds +44 MB of dependencies in exchange for the **fastest batch
-throughput** (parallel tokenization via rayon). **Single-text latency is actually faster in
-pure Python**, where the per-call FFI overhead of the Rust binding dominates. Rule of
-thumb: use `[rust]` for bulk indexing workloads; stay numpy-only for query latency and
-minimal dependencies.
+Cold numbers (fresh process, empty caches): single-text p50 is 0.049 ms, and the first
+batch call pays a one-time ~0.1 s warm-up (first touch of the 433 MB table + BLAS thread
+spin-up) before settling at the steady-state numbers above.
 
-Even fully cold (no chunk cache), the runner does 0.100 ms single / 0.0337 ms/text batch —
-both still faster than the baseline's warm numbers. Load time is 0.16 s (q4) / 0.40 s (f32)
-vs 12.5 s import+load for the baseline.
+A 4-bit quantized SSE-format ja/en model shows the same trend (single ~10×, batch ~1.6×
+vs its baseline), with the table held packed at ~26 MB RAM in `table="q4"` mode.
+
+With the word-level cache, the pure-Python tokenizer wins batch throughput on typical
+corpora too; the `[rust]` backend (+44 MB) mainly pays off for bulk indexing of
+low-redundancy text and for `tokenizer.json` configs outside the built-in subset.
 
 All speedups come from algorithms and BLAS; no OS-specific optimizations are used.
 
@@ -134,11 +137,17 @@ What closed the gap:
 - **First-char → candidate-piece-length table**: the Viterbi inner loop only tries piece
   lengths that can actually start at the current position, drastically cutting failed
   dict probes.
-- **Chunking + memoization**: the vocab is inspected, and if the only pieces containing a
-  non-leading `▁` are pure `▁` runs, the optimal segmentation provably never crosses a
-  word-end → `▁` boundary. The input is then split into `▁+word` chunks and Viterbi
-  results are cached per chunk (an exact divide-and-conquer, not a greedy approximation).
-  On English or repetitive corpora most chunks become cache hits.
+- **Chunking + memoization** (Unigram): the vocab is inspected, and if the only pieces
+  containing a non-leading `▁` are pure `▁` runs, the optimal segmentation provably never
+  crosses a word-end → `▁` boundary. The input is then split into `▁+word` chunks and
+  Viterbi results are cached per chunk (an exact divide-and-conquer, not a greedy
+  approximation). On English or repetitive corpora most chunks become cache hits.
+- **Per-char memoized normalization + raw-word cache** (WordPiece): BertNormalizer's
+  transforms (clean / CJK padding / strip accents / lowercase) all act on one character
+  at a time, so the pipeline collapses into a lazily built char → replacement table —
+  this is what makes CJK text fast, where every character otherwise goes through
+  `unicodedata`. Because the normalizer is per-char, it commutes with whitespace
+  splitting, so whole raw words can additionally be memoized straight from the input.
 - Smaller wins: a single piece → `(id, score)` dict halves lookups; tuple allocations
   eliminated from the backtracking arrays.
 
@@ -164,9 +173,10 @@ integer division was also eliminated** (it had been doubling the cost of tanh an
 ### 5. Correctness pinned against the baseline
 
 After every optimization, two checks run against the reference implementation: exact
-token-id equality (224/224 for both Unigram and WordPiece) and max absolute embedding
-error (6e-8 = float32 rounding only). Edge cases like empty strings (`tokenizers`
-returns an empty id list) were caught and matched this way.
+token-id equality (including edge cases: full-width characters, ZWJ emoji, control
+characters, soft hyphens) and max absolute embedding error (≤6e-8 = float32 rounding
+only). Edge cases like empty strings (`tokenizers` returns an empty id list) were
+caught and matched this way.
 
 ## License
 
