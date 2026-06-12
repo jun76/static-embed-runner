@@ -96,13 +96,29 @@ def _make_tokenizer(path: str, backend: str):
     return _RustAdapter(tok), "rust"
 
 
+def _unk_id_from_tokenizer_json(path: str):
+    import json
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    model = cfg.get("model", {})
+    if model.get("type") == "Unigram":
+        return model.get("unk_id")
+    unk_token = model.get("unk_token")
+    vocab = model.get("vocab")
+    if unk_token is not None and isinstance(vocab, dict):
+        return vocab.get(unk_token)
+    return None
+
+
 class StaticEmbedRunner:
-    def __init__(self, table, head, tokenizer, tokenizer_backend: str):
+    def __init__(self, table, head, tokenizer, tokenizer_backend: str,
+                 ignore_ids: frozenset = frozenset()):
         self.table = table
         self.head = head            # None or (alpha, beta, bias) f32 arrays
         self.tokenizer = tokenizer
         self.tokenizer_backend = tokenizer_backend
         self.dim = table.dim
+        self.ignore_ids = ignore_ids
 
     # ------------------------------------------------------------------ load
     @classmethod
@@ -146,7 +162,15 @@ class StaticEmbedRunner:
             key = "embedding.weight" if "embedding.weight" in weights else next(iter(weights))
             tbl = _DenseTable(weights[key])
 
-        return cls(tbl, head, tokenizer, backend)
+        # Model2Vec stores its table under "embeddings" and its reference
+        # implementation drops the unknown token before pooling — mirror that.
+        ignore_ids = frozenset()
+        if not os.path.exists(q4_path) and key == "embeddings":
+            unk = _unk_id_from_tokenizer_json(tok_path)
+            if unk is not None:
+                ignore_ids = frozenset({unk})
+
+        return cls(tbl, head, tokenizer, backend, ignore_ids)
 
     # ---------------------------------------------------------------- encode
     def encode(self, texts, *, normalize: bool = True,
@@ -156,6 +180,9 @@ class StaticEmbedRunner:
             texts = [texts]
 
         id_lists = self.tokenizer.encode_batch(texts)
+        if self.ignore_ids:
+            ig = self.ignore_ids
+            id_lists = [[i for i in ids if i not in ig] for ids in id_lists]
 
         if len(texts) == 1:
             ids = id_lists[0]

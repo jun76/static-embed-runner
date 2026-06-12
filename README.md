@@ -10,17 +10,21 @@ sentence-transformers. No native build step is required, so it runs anywhere
 (including Windows, where compiler toolchains and runtime DLLs are a common source of pain —
 here `pip install` is all you need).
 
-## Supported models
+## Verified models
 
 Loads static-embedding models in `tokenizer.json` + safetensors form, from a local
-directory or a Hugging Face Hub repo id. Verified to work with:
+directory or a Hugging Face Hub repo id. Verified end-to-end on a 224-sentence ja/en
+corpus plus edge cases, against each model's reference implementation:
 
-| Model                                                                                                                                                              | Format          | Verification                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- | -------------------------------------------------- |
-| [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1) (English retrieval, official)           | StaticEmbedding | token ids match 224/224                             |
-| [sentence-transformers/static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1) (multilingual, official) | StaticEmbedding | token ids match 224/224 (incl. Japanese)            |
-| [minishlab/potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) and other Model2Vec models                                                              | Model2Vec       | token ids match 224/224 + sane similarities         |
-| 4-bit quantized SSE format (`embedding.q4_k_m.bin` + `model_rest.safetensors`, ja/en bilingual)                                                                     | SSE q4          | max embedding diff 6e-8 vs sentence-transformers    |
+| Model                                                                                                                                                              | Format          | Verification                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- | -------------------------------------------------------------- |
+| [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1) (English retrieval, official)           | StaticEmbedding | token ids 224/224; max emb diff 5.2e-8 vs sentence-transformers |
+| [sentence-transformers/static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1) (multilingual, official) | StaticEmbedding | token ids 224/224; max emb diff 4.5e-8 (benchmark target below) |
+| [minishlab/potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) and other Model2Vec models                                                              | Model2Vec       | token ids 224/224; max emb diff 1.2e-7 vs `model2vec` reference |
+| [RikkaBotan/quantized-stable-static-embedding-fast-retrieval-mrl-bilingual-ja-en](https://huggingface.co/RikkaBotan/quantized-stable-static-embedding-fast-retrieval-mrl-bilingual-ja-en) (ja/en bilingual, 4-bit quantized) | SSE q4          | token ids 224/224; max emb diff 6e-8 vs sentence-transformers   |
+
+For Model2Vec models the runner mirrors the reference implementation's semantics of
+dropping the unknown token before pooling.
 
 The tokenizer is a pure-Python implementation driven by `tokenizer.json`, covering
 Unigram (Viterbi, byte_fallback) and WordPiece (including BertNormalizer /
@@ -98,8 +102,8 @@ Cold numbers (fresh process, empty caches): single-text p50 is 0.049 ms, and the
 batch call pays a one-time ~0.1 s warm-up (first touch of the 433 MB table + BLAS thread
 spin-up) before settling at the steady-state numbers above.
 
-A 4-bit quantized SSE-format ja/en model shows the same trend (single ~10×, batch ~1.6×
-vs its baseline), with the table held packed at ~26 MB RAM in `table="q4"` mode.
+4-bit quantized models (SSE format) show the same trend, with the table held packed at
+~26 MB RAM in `table="q4"` mode.
 
 With the word-level cache, the pure-Python tokenizer wins batch throughput on typical
 corpora too; the `[rust]` backend (+44 MB) mainly pays off for bulk indexing of

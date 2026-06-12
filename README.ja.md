@@ -9,17 +9,20 @@ torch / transformers / sentence-transformers を使わず、依存合計 ~50 MB�
 ネイティブビルドが一切不要なので OS を選びません(コンパイラやランタイム DLL の問題が
 起きがちな Windows でも `pip install` だけで動きます)。
 
-## 対応モデル
+## 動作確認済みモデル
 
 `tokenizer.json` + safetensors 形式の静的埋め込みモデルをディレクトリまたは
-Hugging Face Hub の repo id 指定でロードできます。動作確認済み:
+Hugging Face Hub の repo id 指定でロードできます。日英混合 224 文 + エッジケースで、
+各モデルの参照実装と突き合わせて検証済み:
 
-| モデル                                                                                                                                                                      | 形式            | 検証内容                                        |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ----------------------------------------------- |
-| [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1)(英語検索用、公式)                               | StaticEmbedding | トークン ID 224/224 一致                        |
-| [sentence-transformers/static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1)(多言語・日本語対応、公式) | StaticEmbedding | トークン ID 224/224 一致(日本語含む)            |
-| [minishlab/potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) など Model2Vec 系                                                                               | Model2Vec       | トークン ID 224/224 一致 + 類似度の妥当性       |
-| 4bit 量子化 SSE 形式(`embedding.q4_k_m.bin` + `model_rest.safetensors`、日英バイリンガル)                                                                                   | SSE q4          | sentence-transformers 比で埋め込み最大誤差 6e-8 |
+| モデル                                                                                                                                                                      | 形式            | 検証内容                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------- |
+| [sentence-transformers/static-retrieval-mrl-en-v1](https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1)(英語検索用、公式)                               | StaticEmbedding | トークン ID 224/224 一致、埋め込み最大誤差 5.2e-8(vs sentence-transformers) |
+| [sentence-transformers/static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1)(多言語・日本語対応、公式) | StaticEmbedding | トークン ID 224/224 一致、埋め込み最大誤差 4.5e-8(下記ベンチ対象)           |
+| [minishlab/potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) など Model2Vec 系                                                                               | Model2Vec       | トークン ID 224/224 一致、埋め込み最大誤差 1.2e-7(vs `model2vec` 参照実装)  |
+| [RikkaBotan/quantized-stable-static-embedding-fast-retrieval-mrl-bilingual-ja-en](https://huggingface.co/RikkaBotan/quantized-stable-static-embedding-fast-retrieval-mrl-bilingual-ja-en)(日英バイリンガル、4bit 量子化) | SSE q4          | トークン ID 224/224 一致、埋め込み最大誤差 6e-8(vs sentence-transformers)   |
+
+Model2Vec 形式では、参照実装と同じく未知語トークンをプーリング前に除外する挙動を再現しています。
 
 トークナイザは Unigram(Viterbi、byte_fallback)と WordPiece(BertNormalizer /
 BertPreTokenizer 含む)を純 Python で実装しており、範囲外の構成は `tokenizers`
@@ -93,8 +96,7 @@ runner の出力はベースラインと**トークン ID 完全一致(224/224)*
 一回限りの約 0.1 s のウォームアップ(433 MB テーブルへの初回アクセス + BLAS スレッド起動)が
 かかり、以降は上記の定常値になる。
 
-4bit 量子化 SSE 形式の日英モデルでも同傾向(対ベースラインで単発 約10倍・バッチ 約1.6倍。
-`table="q4"` ならテーブルを約 26 MB のままメモリ保持)。
+4bit 量子化モデル(SSE 形式)でも同傾向(`table="q4"` ならテーブルを約 26 MB のままメモリ保持)。
 
 単語キャッシュ導入後は、一般的なコーパスならバッチも純 Python 側が速い。`[rust]`
 バックエンド(+44 MB)が効くのは、繰り返しの少ないテキストの大量インデクシングと、
