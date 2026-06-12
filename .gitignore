@@ -1,0 +1,20 @@
+# Virtual environments (baseline / runner / rust / install-test)
+.venv*/
+
+# Downloaded model weights (fetch from Hugging Face Hub; not redistributed here)
+model/
+model-mrl-en/
+model-potion/
+
+# Benchmark outputs and parity-check artifacts (reproducible via bench/)
+results/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/

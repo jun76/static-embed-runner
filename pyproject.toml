@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "static-embed-runner"
+version = "0.1.0"
+description = "Lightweight runner for static-embedding / bag-of-embeddings sentence models (numpy only, CPU, Windows-friendly)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "jun76", email = "jun76.main@gmail.com" }]
+keywords = [
+    "embeddings", "sentence-embeddings", "static-embedding",
+    "bag-of-embeddings", "retrieval", "japanese", "tokenizer",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Linguistic",
+]
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+# Optional Rust tokenizer backend: fastest batch tokenization and a fallback
+# for tokenizer.json configs outside the built-in pure-Python subset.
+rust = ["tokenizers>=0.15"]
+
+[project.scripts]
+static-embed-runner = "static_embed_runner.__main__:main"
+
+[tool.setuptools]
+packages = ["static_embed_runner"]
